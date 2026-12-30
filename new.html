@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#000000" />
+  <title>Text Heart</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      margin: 0;
+      overflow: hidden;
+      background: #000;
+    }
+    body {
+      min-height: 100vh;
+      min-height: 100dvh;
+      overscroll-behavior: none;
+      -webkit-user-select: none;
+      user-select: none;
+      -webkit-tap-highlight-color: transparent;
+    }
+    #scene {
+      display: block;
+      width: 100%;
+      height: 100%;
+      touch-action: manipulation;
+    }
+  </style>
+</head>
+<body>
+  <canvas id="scene" aria-label="Анимация сердца из текста"></canvas>
+
+  <script>
+    (() => {
+      'use strict';
+
+      // ─────────────────────────────────────────────────────────────
+      // НАСТРОЙКИ — можно менять под свой проект
+      // ─────────────────────────────────────────────────────────────
+      const PHRASES = [
+        'я помню каждый момент',
+        'ты стала частью меня',
+        'мне хорошо рядом с тобой',
+        'ты делаешь мир ярче',
+        'каждый день особенный',
+        'я выбираю тебя',
+        'рядом с тобой спокойно',
+        'ты в моих мыслях',
+        'моя любимая история',
+        'всё начинается с тебя',
+        'мне нравится твоя улыбка',
+        'ты моё вдохновение',
+        'самые тёплые воспоминания',
+        'хочу запомнить этот миг',
+        'с тобой время летит',
+        'ты делаешь день лучше',
+        'мне важно каждое слово',
+        'пусть это длится дольше',
+        'ты особенный человек',
+        'много мыслей только о тебе',
+        'в каждом дне есть ты',
+        'спасибо, что ты рядом',
+        'ты мой маленький космос',
+        'улыбайся чаще',
+        'это только наша история',
+        'мне нравится быть рядом',
+        'ты даришь мне тепло',
+        'каждая встреча как праздник',
+        'ты действительно важна',
+        'мир становится добрее',
+        'я ценю каждую минуту',
+        'пусть сбываются мечты'
+      ];
+
+      const canvas = document.getElementById('scene');
+      const ctx = canvas.getContext('2d', { alpha: false });
+      const telegram = window.Telegram?.WebApp;
+
+      // Настраиваем фон Mini App под чёрный экран из видео.
+      if (telegram) {
+        try {
+          telegram.ready();
+          telegram.expand();
+          telegram.setHeaderColor('#000000');
+          telegram.setBackgroundColor('#000000');
+          telegram.disableVerticalSwipes?.();
+        } catch (error) {
+          console.warn('Telegram WebApp API:', error);
+        }
+      }
+
+      let width = 0;
+      let height = 0;
+      let pixelRatio = 1;
+      let centerX = 0;
+      let centerY = 0;
+      let heartHalfWidth = 0;
+      let heartHalfHeight = 0;
+      let heartPath = null;
+      let particles = [];
+      let animationStart = performance.now();
+      let rafId = 0;
+
+      const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+      const random = (min, max) => min + Math.random() * (max - min);
+      const easeOutCubic = value => 1 - Math.pow(1 - value, 3);
+
+      // Неявное уравнение сердца. Точка внутри фигуры, если результат <= 0.
+      function isInsideHeart(x, y) {
+        const a = x * x + y * y - 1;
+        return a * a * a - x * x * y * y * y <= 0;
+      }
+
+      // Строим точный контур сердца по той же математической формуле,
+      // что используется для заполнения его текстом. Контур нужен, чтобы
+      // фразы не выступали за края и силуэт оставался ровным.
+      function makeHeartPath() {
+        const path = new Path2D();
+        const samples = 320;
+        const yOffset = 0.15; // центрируем диапазон от нижнего кончика до верхних дуг
+
+        for (let i = 0; i <= samples; i++) {
+          const angle = (i / samples) * Math.PI * 2;
+          const dx = Math.cos(angle);
+          const dy = Math.sin(angle);
+          let low = 0;
+          let high = 2;
+
+          // Бинарным поиском находим границу сердца в заданном направлении.
+          for (let j = 0; j < 20; j++) {
+            const mid = (low + high) / 2;
+            if (isInsideHeart(dx * mid, dy * mid)) low = mid;
+            else high = mid;
+          }
+
+          const px = dx * low * heartHalfWidth;
+          const py = (yOffset - dy * low) * heartHalfHeight;
+          if (i === 0) path.moveTo(px, py);
+          else path.lineTo(px, py);
+        }
+
+        path.closePath();
+        return path;
+      }
+
+      function makeParticles() {
+        const result = [];
+        // Более плотная и равномерная сетка делает силуэт визуально гладким.
+        const stepX = 0.135;
+        const stepY = 0.062;
+        const colors = ['#ff3158', '#e91e48', '#ff4968', '#d91b43'];
+
+        // Равномерная сетка создаёт строки текста, заполняющие всю форму сердца.
+        for (let ny = -1.02; ny <= 1.30; ny += stepY) {
+          for (let nx = -1.16; nx <= 1.16; nx += stepX) {
+            if (!isInsideHeart(nx, ny) || Math.random() > 0.86) continue;
+
+            const x = centerX + nx * heartHalfWidth + random(-0.7, 0.7);
+            const y = centerY + (0.15 - ny) * heartHalfHeight + random(-0.7, 0.7);
+            const phrase = PHRASES[Math.floor(Math.random() * PHRASES.length)];
+            const isWhite = Math.random() < 0.075;
+
+            result.push({
+              x,
+              y,
+              // Небольшой разброс старта создаёт эффект постепенного сбора сердца.
+              fromX: centerX + random(-heartHalfWidth * 0.18, heartHalfWidth * 0.18),
+              fromY: centerY + random(-heartHalfHeight * 0.18, heartHalfHeight * 0.18),
+              text: phrase,
+              color: isWhite ? '#f5f1f3' : colors[Math.floor(Math.random() * colors.length)],
+              size: random(5.2, 7.1),
+              maxWidth: random(38, 57),
+              delay: random(0, 2100),
+              duration: random(850, 1450),
+              phase: random(0, Math.PI * 2),
+              white: isWhite
+            });
+          }
+        }
+
+        // Дополнительные точки сгущают нижний кончик и боковые части сердца.
+        const extraCount = Math.round(width * 0.12);
+        let attempts = 0;
+        while (result.length < extraCount + 155 && attempts < 3000) {
+          attempts++;
+          const nx = random(-1.16, 1.16);
+          const ny = random(-1.02, 1.30);
+          if (!isInsideHeart(nx, ny)) continue;
+          if (Math.random() > 0.18) continue;
+          result.push({
+            x: centerX + nx * heartHalfWidth,
+            y: centerY + (0.15 - ny) * heartHalfHeight,
+            fromX: centerX + random(-22, 22),
+            fromY: centerY + random(-22, 22),
+            text: PHRASES[Math.floor(Math.random() * PHRASES.length)],
+            color: Math.random() < 0.09 ? '#ffffff' : colors[Math.floor(Math.random() * colors.length)],
+            size: random(5.0, 6.4),
+            maxWidth: random(34, 50),
+            delay: random(0, 2400),
+            duration: random(900, 1550),
+            phase: random(0, Math.PI * 2),
+            white: false
+          });
+        }
+        return result;
+      }
+
+      function resize() {
+        const rect = canvas.getBoundingClientRect();
+        width = Math.max(1, rect.width);
+        height = Math.max(1, rect.height);
+        pixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+
+        canvas.width = Math.round(width * pixelRatio);
+        canvas.height = Math.round(height * pixelRatio);
+        ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+
+        centerX = width / 2;
+        // Сердце расположено по центру экрана — без заголовка.
+        centerY = height * 0.5;
+        // У исходной формулы сердца высота и ширина почти одинаковы.
+        // Эти пропорции дают округлые верхние доли и выраженный нижний кончик.
+        heartHalfWidth = Math.min(width * 0.37, height * 0.18);
+        heartHalfHeight = heartHalfWidth * 0.99;
+        heartPath = makeHeartPath();
+
+        particles = makeParticles();
+        animationStart = performance.now();
+      }
+
+      function drawParticles(time) {
+        // Небольшое общее дыхание формы — без резкого изменения размера.
+        const pulse = 1 + Math.sin(time * 0.00135) * 0.009;
+        ctx.save();
+        ctx.translate(centerX, centerY);
+        ctx.scale(pulse, pulse);
+        if (heartPath) ctx.clip(heartPath);
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+
+        for (const particle of particles) {
+          const localTime = time - animationStart - particle.delay;
+          if (localTime <= 0) continue;
+
+          const progress = clamp(localTime / particle.duration, 0, 1);
+          const eased = easeOutCubic(progress);
+          const x = particle.fromX + (particle.x - particle.fromX) * eased;
+          const y = particle.fromY + (particle.y - particle.fromY) * eased;
+          const twinkle = 0.84 + 0.16 * Math.sin(time * 0.002 + particle.phase);
+          const alpha = Math.min(1, eased * 1.12) * twinkle;
+
+          ctx.save();
+          ctx.globalAlpha = alpha;
+          ctx.fillStyle = particle.color;
+          ctx.font = `400 ${particle.size}px Arial, Helvetica, sans-serif`;
+          if (!particle.white) {
+            ctx.shadowColor = particle.color;
+            ctx.shadowBlur = 2.2;
+          }
+          ctx.fillText(particle.text, x - centerX, y - centerY, particle.maxWidth);
+          ctx.restore();
+        }
+        ctx.restore();
+      }
+
+      function render(now) {
+        ctx.fillStyle = '#000000';
+        ctx.fillRect(0, 0, width, height);
+        drawParticles(now);
+        rafId = requestAnimationFrame(render);
+      }
+
+      function restartAnimation() {
+        animationStart = performance.now();
+        // Новое расположение фраз делает повторный запуск немного другим.
+        particles = makeParticles();
+      }
+
+      // Нажатие на экран повторно запускает сборку сердца.
+      canvas.addEventListener('pointerdown', restartAnimation, { passive: true });
+      window.addEventListener('resize', resize, { passive: true });
+      window.addEventListener('orientationchange', () => setTimeout(resize, 120), { passive: true });
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) restartAnimation();
+      });
+
+      resize();
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(render);
+    })();
+  </script>
+</body>
+</html>
